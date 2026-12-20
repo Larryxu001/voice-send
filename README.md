@@ -28,22 +28,24 @@ Status below is what was actually observed on a real Mac (macOS, WeType), not ju
 | Claude (desktop) | Presses the send button via Accessibility | Works, long dictation (20 s+) tested |
 | ChatGPT / Codex (desktop) | Presses the send button | Works, 30 s dictation tested |
 | Feishu / Lark (desktop) | Presses the send button | Works, 19 s dictation tested |
-| WeChat (desktop) | Clicks the green "Send" button (see below) | Works, 27 s dictation tested, also with existing text. **Off by default** |
+| WeChat (desktop) | System-level Return key (see below) | Works, 27 s dictation tested, also with existing text. **Off by default** |
 | Gemini (desktop) | Presses the send button | Works (short dictation verified; long dictation not yet) |
 | Muse | Presses the send button | Works (4 s dictation verified; long dictation not yet) |
 | Browsers | — | **Not supported yet** (code exists but is not enabled) |
 
 ### WeChat is special
 
-WeChat does not expose its input box or send button to Accessibility, and it did not react to a posted
-Return key in our tests. Voice Send therefore:
+WeChat does not expose its input box or send button to Accessibility (re-checked on the tested version:
+only the window buttons are visible). A Return key posted straight to the WeChat process is ignored, but a
+system-level Return (CGEvent posted to the session event tap, flags 0) works. Voice Send therefore:
 
 1. takes a screenshot of the WeChat window while you hold Control (needs **Screen Recording**),
 2. locates the chat area by image analysis and detects that new text appeared,
-3. after you release, **clicks the send button** at the bottom-right corner of the window. It clicks twice, 0.7 s apart: freshly dictated text can still be uncommitted input-method text, and then the first click only commits it. If the first click already sent the message, the second lands on a disabled button and does nothing. The mouse pointer jumps to the button briefly and then returns.
+3. after you release, presses **Return as a system-level key event** (flags cleared), twice, 0.7 s apart: freshly dictated text can still be uncommitted input-method text, and then the first Return only commits it. If the first Return already sent the message, the second one does nothing on the empty box. It first checks that WeChat is the frontmost app and cancels otherwise.
 
-The WeChat window must be frontmost and fully on screen. If it is not, Voice Send cancels
-and leaves the text for you to send. The layout detection is adapted from
+The WeChat window must be frontmost and visible (it is screenshotted while you hold Control). If it is not,
+Voice Send cancels and leaves the text for you to send. When the box already has text, one click is made
+in the empty area at the bottom of the input box so the caret is at the end. The layout detection is adapted from
 [BiboyQG/WeChat-MCP](https://github.com/BiboyQG/WeChat-MCP) (MIT, see
 `THIRD_PARTY_LICENSE_WeChat-MCP.txt`).
 

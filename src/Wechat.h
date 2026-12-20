@@ -105,32 +105,22 @@ static void wxTick(BOOL down,double t){
   if(active){lastChange=t;return;}
   if(t-lastChange<[prefs doubleForKey:@"delay"])return;
   if(interrupted()||!wxWindow()||mic()||leftControl())return stop(@"已取消");
-  // Return posted to WeChat is ignored (verified on a real machine). Clicking the
-  // green send button, anchored to the window's bottom-right corner, works.
-  CGRect wf=target.frame;
-  CGPoint bp=CGPointMake(wf.origin.x+wf.size.width-49,wf.origin.y+wf.size.height-35);
-  BOOL onScreen=NO;
-  for(NSScreen *sc in NSScreen.screens){
-   CGFloat top=NSScreen.screens.firstObject.frame.size.height-NSMaxY(sc.frame);
-   if(CGRectContainsPoint(CGRectMake(sc.frame.origin.x,top,sc.frame.size.width,sc.frame.size.height),bp))onScreen=YES;
-  }
-  if(!onScreen)return stop(@"微信发送按钮不在屏幕内，请手动发送");
-  CGEventRef here=CGEventCreate(NULL);CGPoint back=CGEventGetLocation(here);CFRelease(here);
-  CGEventRef mv=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,bp,kCGMouseButtonLeft);CGEventPost(kCGSessionEventTap,mv);CFRelease(mv);
-  usleep(120000);
-  // Freshly dictated text can still be uncommitted input-method text, in which case the first
-  // click only commits it. A second click after a pause sends it; if the first click already
-  // sent the message the box is empty and the send button is disabled, so the second is harmless.
+  // Verified on a real machine: a Return posted straight to the WeChat process is ignored, while a
+  // system-level Return (session event tap, flags 0) sends the message. No mouse movement and no
+  // dependence on where the window is. Freshly dictated text can still be uncommitted input-method
+  // text, in which case the first Return only commits it; a second Return after a pause sends it.
+  // If the first one already sent the message, the box is empty and the second does nothing.
   for(int round=0;round<2;round++){
+   // Not interrupted(): the first Return we post would count as a key press and cancel the second.
+   if(![NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqual:WX])return stop(@"发送前微信不在最前面，已取消");
    for(int i=0;i<2;i++){
-    CGEventRef ck=CGEventCreateMouseEvent(NULL,i==0?kCGEventLeftMouseDown:kCGEventLeftMouseUp,bp,kCGMouseButtonLeft);
-    CGEventSetFlags(ck,0);CGEventSetIntegerValueField(ck,kCGMouseEventClickState,1);CGEventPost(kCGSessionEventTap,ck);CFRelease(ck);
-    usleep(60000);
+    CGEventRef key=CGEventCreateKeyboardEvent(NULL,kVK_Return,i==0);
+    CGEventSetFlags(key,0);CGEventPost(kCGSessionEventTap,key);CFRelease(key);
+    usleep(40000);
    }
    if(round==0)usleep(700000);
   }
-  CGWarpMouseCursorPosition(back);
-  return stop([NSString stringWithFormat:@"已点击微信发送按钮，请确认结果（点击位置%.0f,%.0f 窗口%.0f,%.0f %.0fx%.0f 最前应用%@）",bp.x,bp.y,wf.origin.x,wf.origin.y,wf.size.width,wf.size.height,NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier]);
+  return stop(@"已向微信发送系统回车（两次），请确认结果");
  }
  if(heard&&!active){
   if(!lastChange)lastChange=t;
