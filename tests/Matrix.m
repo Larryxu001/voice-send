@@ -38,7 +38,7 @@ int main(){@autoreleasepool{
   if(i==7)app=fakeApp=@{@"AXFocusedWindow":@{@"AXTitle":@"切换对话"}};
   for(int j=0;j<170;j++){clockTime+=.04;tick();}
   // 13/14: attachment present but not uploading -> still sent (same as 1.6)
-  if(clicks!=(i==0||i==8||i==13||i==14||i==16)){NSLog(@"FAIL %@ %d %d %@",k,i,clicks,status);return 1;}
+  if(clicks!=(i==0||i==1||i==8||i==13||i==14||i==16)){NSLog(@"FAIL %@ %d %d %@",k,i,clicks,status);return 1;}
  }
  NSLog(@"PASS %@ 17",k);
  }

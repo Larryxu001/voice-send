@@ -25,7 +25,7 @@ static NSStatusItem *item;
 static NSUserDefaults *prefs;
 static NSDictionary *builtins;
 static id app,win,box;
-static NSString *bid,*last,*windowTitle,*status;
+static NSString *bid,*last,*windowTitle,*status,*baseline;
 static BOOL wasDown,armed,heard;
 static double start,up,lastChange;
 static int pid;
@@ -137,7 +137,7 @@ void stop(NSString *reason){
   if(log.count>40)[log removeObjectsInRange:NSMakeRange(40,log.count-40)];
   [prefs setObject:log forKey:@"history"];
  }
- armed=NO;box=nil;win=nil;app=nil;last=nil;windowTitle=nil;
+ armed=NO;box=nil;win=nil;app=nil;last=nil;windowTitle=nil;baseline=nil;
  status=reason;item.button.toolTip=reason;
  item.button.title=[prefs boolForKey:@"enabled"]?@"⌃↑":@"⌃Ⅱ";
 }
@@ -204,7 +204,7 @@ BOOL sameTarget(void){
 BOOL ready(double t,NSString *s,int active){
  if(active!=0||!heard){lastChange=t;return NO;}
  if(![s isEqual:last]){last=s;lastChange=t;return NO;}
- return s.length&&t-lastChange>=[prefs doubleForKey:@"delay"];
+ return s.length&&![s isEqual:baseline]&&t-lastChange>=[prefs doubleForKey:@"delay"];
 }
 // No time limit while Control is held. A pause in speaking is fine; only a long
 // silence with no release event counts as a lost key-up. After release, the wait
@@ -229,7 +229,7 @@ void tick(void){
 #endif
   if(!allowed(bid))return;
   armed=YES;stage(@"已检测到左 Control");
-  start=t;session=t;target=nil;initial=(Layout){0};pending=NO;shotAt=seen=0;lastChange=up=0;heard=NO;
+  start=t;session=t;target=nil;initial=(Layout){0};dbgFrames=dbgInk0=dbgInkLast=dbgInkMax=0;pending=NO;shotAt=seen=0;lastChange=up=0;heard=NO;
   if(interrupted())return stop(@"组合键，保留文字");
   // WeType can start before our first poll. Require active input during the hold
   // and a confirmed stop after release, while keeping the empty-draft guard.
@@ -256,7 +256,8 @@ void tick(void){
   if(browser(bid)){if(!webEditor(f))return stop(@"请先点击支持的 AI 网页输入框");initialURL=documentAddress(f);}
   box=editor(f,bid)?f:(builtins[bid]?unique(win,bid,NO,60):nil);
   if(!box||!value(box))return stop(@"无法确认唯一聊天框");
-  if(value(box).length)return stop(@"聊天框已有内容，保留草稿");
+  // Existing text (a pasted link, a draft) is allowed. Only a change after the dictation can trigger sending.
+  baseline=value(box);
   if(!attachmentClear(box,bid))return stop(@"检测到附件或无法核对，请手动发送");
   if(interrupted()||!leftControl())return stop(@"定位时按键或窗口已变化");
   if(![get(box,@"AXFocused") boolValue]){
@@ -283,7 +284,7 @@ void tick(void){
  if(down&&heard&&!active&&t-start>0.55){if(!lastChange)lastChange=t;if(t-lastChange>heldSilenceLimit){heldControl=NO;return stop(@"长时间无声且未检测到松手，保留文字");}}else if(down)lastChange=0;
  if(down){if(!heard&&active==1)stage(@"已确认微信输入法收音");heard|=active==1;return;}
  if(!up){up=t;lastChange=t;if(t-start<0.55)return stop(@"按住时间太短");if(!heard)return stop(@"未检测到微信输入法收音");stage(@"已松手，等待转写");}
- if(t-up>settleLimit(6))return stop(active?@"微信输入法仍在收音":!value(box).length?@"未检测到文字":@"文字未稳定或没有可用发送按钮");
+ if(t-up>settleLimit(6))return stop(active?@"微信输入法仍在收音":(!value(box).length||[value(box) isEqual:baseline])?@"未检测到新文字":@"文字未稳定或没有可用发送按钮");
  if(!ready(t,value(box),active))return;
  id b=sendButton(box,bid);
  dbgButton=b?1:0;

@@ -1,6 +1,7 @@
 // Attachment policy. Metadata only, no file contents or paths are stored.
 static BOOL attachmentNodeKnown(id node, int depth, int *remaining, BOOL *found){
- if(!node||depth<0||--*remaining<0)return NO;
+ // Running out of depth or budget without seeing any upload in progress is not a reason to block.
+ if(!node||depth<0||--*remaining<0)return YES;
  NSString *role=get(node,@"AXRole");
  if([role isEqual:@"AXProgressIndicator"])return NO;
  NSString *labels=[[NSString stringWithFormat:@"%@ %@ %@ %@ %@",get(node,@"AXTitle")?:@"",get(node,@"AXDescription")?:@"",get(node,@"AXHelp")?:@"",get(node,@"AXIdentifier")?:@"",get(node,@"AXDOMClassList")?:@""] lowercaseString];
@@ -11,14 +12,23 @@ static BOOL attachmentNodeKnown(id node, int depth, int *remaining, BOOL *found)
  for(id child in get(node,@"AXChildren"))if(!attachmentNodeKnown(child,depth-1,remaining,found))return NO;
  return YES;
 }
-// Like 1.6, a draft that has attachments is still sent. The only thing that blocks
-// sending is an upload that is visibly still in progress. If the composer area
-// cannot be read, sending is allowed instead of being cancelled.
+// An attachment that is ready (not uploading, not loading) is sent together with the
+// text. The only thing that blocks sending is an upload or load that is visibly still
+// in progress. If the composer area cannot be read, sending is allowed.
 static BOOL attachmentClear(id field,NSString *key){
  if([key isEqual:WX])return NO;
- // Gemini's and Muse's composers share a container with the whole conversation, so scanning it
- // would read chat text. Sending is allowed, same as 1.6.
- if([key isEqual:Gemini]||[key isEqual:@"com.meta.endo"])return YES;
+ BOOL narrow=[key isEqual:Gemini]||[key isEqual:@"com.meta.endo"];
+ if(narrow){
+  // These composers share a container with the whole conversation, so only the
+  // text box's own scroll area and the send button's container are inspected.
+  BOOL found=NO;int remaining=200;
+  id a=parent(field,1);
+  if(a&&!attachmentNodeKnown(a,6,&remaining,&found))return NO;
+  id b=sendButton(field,key);
+  id c=b?parent(b,1):nil;
+  if(c&&![c isEqual:a]&&!attachmentNodeKnown(c,6,&remaining,&found))return NO;
+  return YES;
+ }
  id root=browser(key)?webRoot(field,YES):parent(field,composerLevels(key));
  if(!root||[get(root,@"AXRole")isEqual:@"AXWindow"])return YES;
  BOOL found=NO;int remaining=200;

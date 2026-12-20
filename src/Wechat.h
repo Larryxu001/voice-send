@@ -41,13 +41,15 @@ static Layout layout(const unsigned char *p,int w,int h){
 }
 // The divider above the input moves when the draft grows (seen on a real machine:
 // 853 -> 883 during a long dictation), so only the left edge, title bar and the
-// conversation title are required to stay the same.
+// conversation title are required to stay the same (the divider moves a lot with long text,
+// images or scrolling, up to 195 seen on a real machine).
 static BOOL compatible(Layout a,Layout b){
- return a.x&&a.identity==b.identity&&a.x==b.x&&a.header==b.header&&abs(a.y-b.y)<=160;
+ return a.x&&a.identity==b.identity&&a.x==b.x&&a.header==b.header;
 }
 static Layout initial;
 static SCWindow *target;
 static double shotAt,seen,session;
+static int dbgFrames,dbgInk0,dbgInkLast,dbgInkMax;
 static BOOL pending;
 static CGRect boundsOf(id window){
  CGPoint p;CGSize s;
@@ -71,19 +73,23 @@ static void frame(CGImageRef image){
  CGContextDrawImage(ctx,CGRectMake(0,0,w,h),image);CGContextRelease(ctx);
  Layout l=layout(pixels.bytes,w,h);
  if(!l.x)return stop(@"未识别微信聊天分区，请手动发送");
+ dbgFrames++;dbgInkLast=l.ink;dbgInkMax=MAX(dbgInkMax,l.ink);
  if(!initial.x){
-  if(l.ink>5)return stop(@"微信输入区可能已有内容");
-  initial=l;
+  dbgInk0=l.ink;initial=l;
   if(!holding()||interrupted()||!wxWindow())return stop(@"已取消");
   if(l.caret){item.button.title=@"⌃…";return;}
-  CGPoint pt=CGPointMake(target.frame.origin.x+l.x+42,target.frame.origin.y+l.y+20);
+  // With existing text, click the empty area near the bottom of the input box so the caret lands at the end.
+  CGFloat dy=l.ink>5?target.frame.size.height-86-l.y:20;
+  CGPoint pt=CGPointMake(target.frame.origin.x+l.x+42,target.frame.origin.y+l.y+dy);
   for(int i=1;i<=2;i++){
    CGEventRef click=CGEventCreateMouseEvent(NULL,i,pt,kCGMouseButtonLeft);
    CGEventSetFlags(click,0);CGEventPostToPid(pid,click);CFRelease(click);
   }
   item.button.title=@"⌃…";
  }else if(!compatible(initial,l))return stop([NSString stringWithFormat:@"微信对话或布局变化（左边界%d→%d 分隔线%d→%d 标题栏%d→%d 标题%@）",initial.x,l.x,initial.y,l.y,initial.header,l.header,initial.identity==l.identity?@"相同":@"不同"]);
- else if(heard&&l.ink>initial.ink+55)seen=now();
+ // The input box scrolls when the content gets long, so the latest frame can show less ink than
+ // at the start. Any clear change from the starting frame means something was dictated.
+ else if(heard&&abs(l.ink-initial.ink)>55)seen=now();
  else seen=0;
 }
 static void wxTick(BOOL down,double t){
@@ -93,7 +99,7 @@ static void wxTick(BOOL down,double t){
  if(!down){
   if(!up){
    up=t;lastChange=t;
-   if(!heard||!seen||t-seen>0.5||t-start<0.55)return stop(@"按住期间未确认新文字，请手动发送");
+   if(!heard||!seen||t-seen>0.5||t-start<0.55)return stop([NSString stringWithFormat:@"按住期间未确认新文字，请手动发送（起始%d 最后%d 最大%d 帧数%d 听到收音%d）",dbgInk0,dbgInkLast,dbgInkMax,dbgFrames,heard]);
   }
   if(t-up>settleLimit(5))return stop(@"微信输入超时");
   if(active){lastChange=t;return;}
@@ -112,13 +118,19 @@ static void wxTick(BOOL down,double t){
   CGEventRef here=CGEventCreate(NULL);CGPoint back=CGEventGetLocation(here);CFRelease(here);
   CGEventRef mv=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,bp,kCGMouseButtonLeft);CGEventPost(kCGSessionEventTap,mv);CFRelease(mv);
   usleep(120000);
-  for(int i=0;i<2;i++){
-   CGEventRef ck=CGEventCreateMouseEvent(NULL,i==0?kCGEventLeftMouseDown:kCGEventLeftMouseUp,bp,kCGMouseButtonLeft);
-   CGEventSetFlags(ck,0);CGEventSetIntegerValueField(ck,kCGMouseEventClickState,1);CGEventPost(kCGSessionEventTap,ck);CFRelease(ck);
-   usleep(60000);
+  // Freshly dictated text can still be uncommitted input-method text, in which case the first
+  // click only commits it. A second click after a pause sends it; if the first click already
+  // sent the message the box is empty and the send button is disabled, so the second is harmless.
+  for(int round=0;round<2;round++){
+   for(int i=0;i<2;i++){
+    CGEventRef ck=CGEventCreateMouseEvent(NULL,i==0?kCGEventLeftMouseDown:kCGEventLeftMouseUp,bp,kCGMouseButtonLeft);
+    CGEventSetFlags(ck,0);CGEventSetIntegerValueField(ck,kCGMouseEventClickState,1);CGEventPost(kCGSessionEventTap,ck);CFRelease(ck);
+    usleep(60000);
+   }
+   if(round==0)usleep(700000);
   }
   CGWarpMouseCursorPosition(back);
-  return stop(@"已点击微信发送按钮，请确认结果");
+  return stop([NSString stringWithFormat:@"已点击微信发送按钮，请确认结果（点击位置%.0f,%.0f 窗口%.0f,%.0f %.0fx%.0f 最前应用%@）",bp.x,bp.y,wf.origin.x,wf.origin.y,wf.size.width,wf.size.height,NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier]);
  }
  if(heard&&!active){
   if(!lastChange)lastChange=t;

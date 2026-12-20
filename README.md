@@ -28,19 +28,19 @@ Status below is what was actually observed on a real Mac (macOS, WeType), not ju
 | Claude (desktop) | Presses the send button via Accessibility | Works, long dictation (20 s+) tested |
 | ChatGPT / Codex (desktop) | Presses the send button | Works, 30 s dictation tested |
 | Feishu / Lark (desktop) | Presses the send button | Works, 19 s dictation tested |
-| WeChat (desktop) | Clicks the green "Send" button (see below) | Works, 27 s dictation tested. **Off by default** |
-| Gemini (desktop) | Presses the send button | Works for short dictation; long dictation not yet verified |
-| Muse | Presses the send button | Recognised, **no successful real send recorded yet** |
+| WeChat (desktop) | Clicks the green "Send" button (see below) | Works, 27 s dictation tested, also with existing text. **Off by default** |
+| Gemini (desktop) | Presses the send button | Works (short dictation verified; long dictation not yet) |
+| Muse | Presses the send button | Works (4 s dictation verified; long dictation not yet) |
 | Browsers | — | **Not supported yet** (code exists but is not enabled) |
 
 ### WeChat is special
 
-WeChat does not expose its input box or send button to Accessibility, and it ignores a posted
-Return key. Voice Send therefore:
+WeChat does not expose its input box or send button to Accessibility, and it did not react to a posted
+Return key in our tests. Voice Send therefore:
 
 1. takes a screenshot of the WeChat window while you hold Control (needs **Screen Recording**),
 2. locates the chat area by image analysis and detects that new text appeared,
-3. after you release, **clicks the send button** at the bottom-right corner of the window.
+3. after you release, **clicks the send button** at the bottom-right corner of the window. It clicks twice, 0.7 s apart: freshly dictated text can still be uncommitted input-method text, and then the first click only commits it. If the first click already sent the message, the second lands on a disabled button and does nothing. The mouse pointer jumps to the button briefly and then returns.
 
 The WeChat window must be frontmost and fully on screen. If it is not, Voice Send cancels
 and leaves the text for you to send. The layout detection is adapted from
@@ -51,13 +51,20 @@ and leaves the text for you to send. The layout detection is adapted from
 
 Voice Send is deliberately conservative. It cancels and keeps your text when:
 
-- the input box already contained a draft before you started speaking,
+- nothing new was dictated (the box content did not change, e.g. you pasted something and pressed Control without speaking),
 - you pressed any other key or clicked the mouse while holding,
 - you switched app, window or conversation,
 - you held Control for less than about half a second,
 - WeType did not actually record (no microphone activity detected),
-- a file upload is visibly in progress (Claude / ChatGPT / Feishu),
+- a file upload or load is visibly still in progress,
 - the send button cannot be found uniquely.
+
+## Text and attachments that are already there
+
+You can paste a link or message first, or attach a file/image, and then dictate: whatever is in the box
+is sent together with what you said. Voice Send remembers the box content when you press Control and
+only sends if it changed after you spoke. An attachment that is ready (not uploading or loading) does
+not block sending.
 
 There is **no limit on how long you can speak**. A pause while still holding Control is
 fine; the session ends when you release the key.
@@ -112,7 +119,8 @@ If "sometimes it sends, sometimes it doesn't", this log tells you at which step 
 
 - Only tested with WeType on one machine; other input methods are not supported.
 - Each app is matched by its real Accessibility structure, which can change when the app updates.
-- Gemini and Muse are less tested than the others (see table).
+- Gemini and Muse are less tested than the others (see table). Their attachment check only looks at the area around the text box, because their composers share a container with the whole conversation.
+- If your Mac syncs the folder you build in (iCloud Desktop & Documents), `codesign` can fail with "resource fork, Finder information, or similar detritus not allowed". Build outside synced folders.
 - Browsers are not supported yet.
 
 ## Project layout
