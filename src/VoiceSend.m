@@ -20,19 +20,28 @@ int mic(void){
  return NO;
 }
 static NSString *const Gemini=@"com.google.GeminiMacOS";
-static NSString *const GPT=@"com.openai.codex", *const Claude=@"com.anthropic.claudefordesktop", *const WX=@"com.tencent.xinWeChat", *const Lark=@"com.electron.lark";
+static NSString *const GPT=@"com.openai.codex", *const Claude=@"com.anthropic.claudefordesktop", *const WX=@"com.tencent.xinWeChat", *const Lark=@"com.electron.lark", *const DS=@"com.deepseek.dsh";
 static NSStatusItem *item;
 static NSUserDefaults *prefs;
 static NSDictionary *builtins;
 static id app,win,box;
 static NSString *bid,*last,*windowTitle,*status,*baseline;
 static BOOL wasDown,armed,heard;
+static NSString *keySymbol(void);
+static double lastOtherKey;
+static int dbgRetext;
 static double start,up,lastChange;
 static int pid;
 id parent(id e,int n){while(n-- && e)e=get(e,@"AXParent");return e;}
 BOOL cls(id e,NSString *name){return [get(e,@"AXDOMClassList") containsObject:name];}
 id unique(id,NSString *,BOOL,int);
 #include "Browser.h"
+// DeepSeek Harness uses hashed CSS-module class names (e.g. "JZLxKW_input"); the prefix changes
+// between builds, so only the readable suffix is matched.
+static BOOL clsSuffix(id e,NSString *suffix){
+ for(id c in get(e,@"AXDOMClassList"))if([c isKindOfClass:NSString.class]&&[c hasSuffix:suffix])return YES;
+ return NO;
+}
 BOOL editor(id e,NSString *bundle){
  if(![get(e,@"AXRole") isEqual:@"AXTextArea"])return NO;
  if(browser(bundle))return webEditor(e);
@@ -40,6 +49,7 @@ BOOL editor(id e,NSString *bundle){
  if([bundle isEqual:Gemini])return [d containsString:@"Gemini"]&&([get(parent(e,1),@"AXRole") isEqual:@"AXScrollArea"]||[get(parent(e,2),@"AXRole") isEqual:@"AXScrollArea"]);
  if([bundle isEqual:GPT])return cls(e,@"ProseMirror")&&([d containsString:@"ChatGPT"]||[d containsString:@"Codex"]||[d isEqual:@"Prompt"]);
  if([bundle isEqual:Claude])return cls(e,@"ProseMirror")&&([d isEqual:@"Prompt"]||cls(parent(e,2),@"cds-composer-metrics"));
+ if([bundle isEqual:DS])return clsSuffix(e,@"_input")&&clsSuffix(parent(e,2),@"_card");
  if([bundle isEqual:Lark])return cls(e,@"editor-kit-container")&&([get(e,@"AXFocused")boolValue]||cls(parent(e,2),@"lark__editor--chat"));
  
  return [get(e,@"AXFocused") boolValue];
@@ -118,15 +128,15 @@ static void diagLog(NSString *reason){
  [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
  NSString *path=[dir stringByAppendingPathComponent:@"diagnostics.log"];
  NSDateFormatter *f=[NSDateFormatter new];f.dateFormat=@"yyyy-MM-dd HH:mm:ss";
- NSString *row=[NSString stringWithFormat:@"%@ | %@ | 结果=%@ | 按住=%.2fs | 听到收音=%d | 松手后=%.2fs | 文字长度=%d | 找到发送按钮=%d | 收音状态=%d | 焦点丢失=%d\n",
-  [f stringFromDate:[NSDate date]],bid?:@"?",reason,start?t-start:0,heard,up?t-up:-1.0,dbgLen,dbgButton,dbgMic,diagFocusLost];
+ NSString *row=[NSString stringWithFormat:@"%@ | %@ | 结果=%@ | 按住=%.2fs | 听到收音=%d | 松手后=%.2fs | 文字长度=%d | 找到发送按钮=%d | 收音状态=%d | 焦点丢失=%d | 文字重变=%d\n",
+  [f stringFromDate:[NSDate date]],bid?:@"?",reason,start?t-start:0,heard,up?t-up:-1.0,dbgLen,dbgButton,dbgMic,diagFocusLost,dbgRetext];
  NSFileHandle *h=[NSFileHandle fileHandleForWritingAtPath:path];
  if(!h){[NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];h=[NSFileHandle fileHandleForWritingAtPath:path];}
  [h seekToEndOfFile];[h writeData:[row dataUsingEncoding:NSUTF8StringEncoding]];[h closeFile];
  if([NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileSize>2000000)
   [NSFileManager.defaultManager removeItemAtPath:path error:nil];
 #endif
- dbgButton=dbgLen=dbgMic=-1;diagFocusLost=0;
+ dbgButton=dbgLen=dbgMic=-1;diagFocusLost=0;dbgRetext=0;
 }
 void stop(NSString *reason){
  if(armed){
@@ -139,28 +149,94 @@ void stop(NSString *reason){
  }
  armed=NO;box=nil;win=nil;app=nil;last=nil;windowTitle=nil;baseline=nil;
  status=reason;item.button.toolTip=reason;
- item.button.title=[prefs boolForKey:@"enabled"]?@"⌃↑":@"⌃Ⅱ";
+ item.button.title=[NSString stringWithFormat:@"%@%@",keySymbol(),[prefs boolForKey:@"enabled"]?@"↑":@"Ⅱ"];
 }
 double now(void){return NSProcessInfo.processInfo.systemUptime;}
 // WeType consumes Control before the session key state changes. Observe only
 // modifier transitions at the HID layer, never intercept or replay keystrokes.
 static CFMachPortRef controlTap;
 static BOOL heldControl;
+// The hold-to-talk key is ONE key of the user's choice (recorded, never a combination). It must be the
+// same key the input method uses for dictation: Voice Send only observes it, the input method listens.
+typedef struct{int code;const char *name;const char *symbol;CGEventFlags device;CGEventFlags general;}ModKey;
+static const ModKey modKeys[]={
+ {kVK_Control,"左 Control","⌃",NX_DEVICELCTLKEYMASK,kCGEventFlagMaskControl},
+ {kVK_RightControl,"右 Control","⌃",NX_DEVICERCTLKEYMASK,kCGEventFlagMaskControl},
+ {kVK_Option,"左 Option","⌥",NX_DEVICELALTKEYMASK,kCGEventFlagMaskAlternate},
+ {kVK_RightOption,"右 Option","⌥",NX_DEVICERALTKEYMASK,kCGEventFlagMaskAlternate},
+ {kVK_Command,"左 Command","⌘",NX_DEVICELCMDKEYMASK,kCGEventFlagMaskCommand},
+ {54,"右 Command","⌘",NX_DEVICERCMDKEYMASK,kCGEventFlagMaskCommand},
+ {kVK_Shift,"左 Shift","⇧",NX_DEVICELSHIFTKEYMASK,kCGEventFlagMaskShift},
+ {kVK_RightShift,"右 Shift","⇧",NX_DEVICERSHIFTKEYMASK,kCGEventFlagMaskShift},
+ {kVK_Function,"Fn（地球键）","fn",0,kCGEventFlagMaskSecondaryFn},
+};
+static const ModKey *modKey(int code){
+ for(size_t k=0;k<sizeof modKeys/sizeof*modKeys;k++)if(modKeys[k].code==code)return &modKeys[k];
+ return NULL;
+}
+static int hotCode(void){return [prefs objectForKey:@"hotkeyCode"]?(int)[prefs integerForKey:@"hotkeyCode"]:kVK_Control;}
+static NSString *keyName(void){
+ const ModKey *k=modKey(hotCode());
+ if(k)return [NSString stringWithUTF8String:k->name];
+ return [prefs stringForKey:@"hotkeyName"]?:[NSString stringWithFormat:@"键码 %d",hotCode()];
+}
+static NSString *keySymbol(void){const ModKey *k=modKey(hotCode());return k?[NSString stringWithUTF8String:k->symbol]:@"⌨";}
+// Every modifier except the chosen one means "a combination".
+static CGEventFlags otherModifiers(void){
+ const ModKey *k=modKey(hotCode());
+ return (kCGEventFlagMaskCommand|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift|kCGEventFlagMaskControl|kCGEventFlagMaskSecondaryFn)&~(k?k->general:0);
+}
+static BOOL recordingKey;
+// last key press that is not the hotkey (the hotkey's own repeats do not count)
+double lastOtherKeyAt(void){return lastOtherKey;}
 BOOL leftControl(void){return heldControl;}
+static void finishRecording(int code,NSString *name){
+ recordingKey=NO;
+ [prefs setInteger:code forKey:@"hotkeyCode"];
+ if(name.length)[prefs setObject:name forKey:@"hotkeyName"];else [prefs removeObjectForKey:@"hotkeyName"];
+ heldControl=NO;stop([NSString stringWithFormat:@"快捷键已设为%@",keyName()]);
+ item.button.title=[NSString stringWithFormat:@"%@↑",keySymbol()];
+}
 static CGEventRef controlEdge(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *ctx){
  if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput){
   heldControl=NO;
   if(armed)stop(@"按键监听暂停，已取消");
   CGEventTapEnable(controlTap,true);
- }else if(type==kCGEventFlagsChanged&&CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==kVK_Control){
-  CGEventFlags flags=CGEventGetFlags(event);
-  heldControl=(flags&NX_DEVICELCTLKEYMASK)||((flags&kCGEventFlagMaskControl)&&!(flags&NX_DEVICERCTLKEYMASK));
+  return event;
+ }
+ int code=(int)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
+ CGEventFlags flags=CGEventGetFlags(event);
+ const ModKey *mk=modKey(code);
+ if(recordingKey){
+  // The next single key pressed becomes the hotkey. Escape cancels.
+  if(type==kCGEventKeyDown&&code==kVK_Escape){recordingKey=NO;stop(@"已取消设置快捷键");return event;}
+  if(type==kCGEventFlagsChanged&&mk&&((mk->device?(flags&mk->device):(flags&mk->general))!=0)){finishRecording(code,nil);return event;}
+  if(type==kCGEventKeyDown&&!mk&&!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat)){
+   UniChar ch[4];UniCharCount n=0;CGEventKeyboardGetUnicodeString(event,4,&n,ch);
+   NSString *name=n&&ch[0]>32?[[NSString stringWithCharacters:ch length:n] uppercaseString]:nil;
+   static NSDictionary *special;special=@{@49:@"空格",@36:@"回车",@48:@"Tab",@51:@"删除",@57:@"大写锁定",@123:@"←",@124:@"→",@125:@"↓",@126:@"↑",
+    @122:@"F1",@120:@"F2",@99:@"F3",@118:@"F4",@96:@"F5",@97:@"F6",@98:@"F7",@100:@"F8",@101:@"F9",@109:@"F10",@103:@"F11",@111:@"F12"};
+   finishRecording(code,special[@(code)]?:name);return event;
+  }
+  return event;
+ }
+ if(code!=hotCode()){
+  if(type==kCGEventKeyDown)lastOtherKey=now();
+  return event;
+ }
+ if(type==kCGEventFlagsChanged&&mk){
+  // Left/right variants are told apart by the device bits; Fn has none and uses its flag.
+  heldControl=mk->device?(flags&mk->device)!=0:(flags&mk->general)!=0;
   if(heldControl&&armed&&up)stop(@"再次按键，已取消");
+ }else if(type==kCGEventKeyDown&&!mk){
+  if(!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat)){heldControl=YES;if(armed&&up)stop(@"再次按键，已取消");}
+ }else if(type==kCGEventKeyUp&&!mk){
+  heldControl=NO;
  }
  return event;
 }
 static void startControlTap(void){
- CFMachPortRef next=CGEventTapCreate(kCGHIDEventTap,kCGHeadInsertEventTap,kCGEventTapOptionListenOnly,CGEventMaskBit(kCGEventFlagsChanged),controlEdge,NULL);
+ CFMachPortRef next=CGEventTapCreate(kCGHIDEventTap,kCGHeadInsertEventTap,kCGEventTapOptionListenOnly,CGEventMaskBit(kCGEventFlagsChanged)|CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp),controlEdge,NULL);
  if(!next){if(!controlTap){stop(@"请允许 Voice Send 监控输入");stage(status);}return;}
  CFMachPortRef previous=controlTap;
  controlTap=next;
@@ -168,7 +244,7 @@ static void startControlTap(void){
  CFRunLoopAddSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
  CFRelease(source);
  if(previous){CFMachPortInvalidate(previous);CFRelease(previous);}
- else stop(@"就绪 · 按住左 Control 说话");
+ else stop([NSString stringWithFormat:@"就绪 · 按住%@说话",keyName()]);
 }
 // WeType periodically installs a fresh filter. Reconnect our read-only
 // observer only if that specific filter is ahead of us.
@@ -185,16 +261,21 @@ static void maintainControlTap(void){
   }
  }
 }
+NSString *intrWhy;   // why the last interrupted() said YES, for the diagnostics log only
 #ifdef SIMULATION
 #include "Simulation.h"
 #endif
 #ifndef SIMULATION
 BOOL interrupted(void){
- if(!allowed(bid)||NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=pid)return YES;
+ intrWhy=nil;
+ if(!allowed(bid)){intrWhy=@"应用不在允许列表";return YES;}
+ if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=pid){intrWhy=@"最前应用变了";return YES;}
  double elapsed=now()-start;
- for(NSNumber *type in @[@(kCGEventKeyDown),@(kCGEventLeftMouseDown),@(kCGEventRightMouseDown),@(kCGEventOtherMouseDown)])
-  if(CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,type.intValue)<elapsed)return YES;
- return (CGEventSourceFlagsState(0)&(kCGEventFlagMaskCommand|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift))!=0;
+ if(lastOtherKey>=start){intrWhy=@"按了其他键";return YES;}
+ for(NSNumber *type in @[@(kCGEventLeftMouseDown),@(kCGEventRightMouseDown),@(kCGEventOtherMouseDown)])
+  if(CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,type.intValue)<elapsed){intrWhy=@"点了鼠标";return YES;}
+ if((CGEventSourceFlagsState(0)&otherModifiers())!=0){intrWhy=@"按了其他修饰键";return YES;}
+ return NO;
 }
 #endif
 #include "Attachments.h"
@@ -213,14 +294,31 @@ static const double heldSilenceLimit=15.0;
 static double settleLimit(double base){return base+MIN(MAX(up-start,0)*0.5,24);}
 #include "Wechat.h"
 void tick(void){
- static double focusLostAt;
+ static double focusLostAt,winNilAt;
+ static int sameFail;
 #ifndef SIMULATION
  maintainControlTap();
+#endif
+#ifndef SIMULATION
+ // Electron/Chromium only keeps the accessibility tree of its web content up to date while an
+ // assistive client is "present". DeepSeek Harness sometimes returned an empty, stale input box
+ // without this, so switch it on (once per process) whenever DeepSeek is frontmost.
+ {
+  static pid_t enabledPid;
+  NSRunningApplication *fp=NSWorkspace.sharedWorkspace.frontmostApplication;
+  if([fp.bundleIdentifier isEqual:DS]&&fp.processIdentifier!=enabledPid){
+   enabledPid=fp.processIdentifier;
+   AXUIElementRef ax=AXUIElementCreateApplication(enabledPid);
+   AXUIElementSetAttributeValue(ax,CFSTR("AXManualAccessibility"),kCFBooleanTrue);
+   AXUIElementSetAttributeValue(ax,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+   CFRelease(ax);
+  }
+ }
 #endif
  BOOL down=leftControl(),edge=down&&!wasDown;wasDown=down;
  double t=now();
  if(edge){
-  focusLostAt=0;stop(@"就绪");
+  focusLostAt=winNilAt=0;sameFail=0;stop(@"就绪");
 #ifdef SIMULATION
   bid=testApp;
 #else
@@ -228,7 +326,7 @@ void tick(void){
   bid=p.bundleIdentifier;pid=p.processIdentifier;
 #endif
   if(!allowed(bid))return;
-  armed=YES;stage(@"已检测到左 Control");
+  armed=YES;stage([NSString stringWithFormat:@"已检测到%@",keyName()]);
   start=t;session=t;target=nil;initial=(Layout){0};dbgFrames=dbgInk0=dbgInkLast=dbgInkMax=0;pending=NO;shotAt=seen=0;lastChange=up=0;heard=NO;
   if(interrupted())return stop(@"组合键，保留文字");
   // WeType can start before our first poll. Require active input during the hold
@@ -246,7 +344,15 @@ void tick(void){
   armed=YES;
  }
  if(!armed)return;
- if(interrupted()||![win isEqual:get(app,@"AXFocusedWindow")])return stop(@"按键或窗口变化，已取消");
+ if(interrupted())return stop([NSString stringWithFormat:@"按键或窗口变化，已取消（%@）",intrWhy]);
+ {
+  // A busy Electron app can miss our 0.25 s accessibility timeout. A missing answer is not a window
+  // change: wait up to one second for a real answer, and only a different window cancels.
+  id fw=get(app,@"AXFocusedWindow");
+  if(!fw){if(!winNilAt)winNilAt=t;if(t-winNilAt<1.0)return;return stop(@"读不到焦点窗口，已取消");}
+  winNilAt=0;
+  if(![win isEqual:fw])return stop(@"按键或窗口变化，已取消（焦点窗口变了）");
+ }
  if([bid isEqual:WX])return wxTick(down,t);
  if(!box){
   if(!down)return stop(@"短按不发送");
@@ -259,7 +365,8 @@ void tick(void){
   // Existing text (a pasted link, a draft) is allowed. Only a change after the dictation can trigger sending.
   baseline=value(box);
   if(!attachmentClear(box,bid))return stop(@"检测到附件或无法核对，请手动发送");
-  if(interrupted()||!leftControl())return stop(@"定位时按键或窗口已变化");
+  if(interrupted())return stop([NSString stringWithFormat:@"定位时按键或窗口已变化（%@）",intrWhy]);
+  if(!leftControl())return stop(@"定位时按键已松开");
   if(![get(box,@"AXFocused") boolValue]){
    AXUIElementSetAttributeValue((__bridge AXUIElementRef)box,kAXFocusedAttribute,kCFBooleanTrue);
    if(!sameTarget())return;
@@ -270,7 +377,7 @@ void tick(void){
  id focused=get(app,@"AXFocusedUIElement");
  if(![windowTitle isEqual:(get(win,@"AXTitle")?:@"")])return stop(@"窗口标题变化，已取消");
  if(browser(bid)&&![initialURL isEqual:documentAddress(box)])return stop(@"网页已变化，取消发送");
- if(!focused&&([bid isEqual:GPT]||[bid isEqual:Claude]||[bid isEqual:Gemini]||browser(bid)||[bid isEqual:Lark]||[bid isEqual:@"com.meta.endo"])){
+ if(!focused&&([bid isEqual:GPT]||[bid isEqual:Claude]||[bid isEqual:Gemini]||browser(bid)||[bid isEqual:Lark]||[bid isEqual:DS]||[bid isEqual:@"com.meta.endo"])){
   if(!focusLostAt){focusLostAt=t;diagFocusLost++;}
   if(t-focusLostAt<0.25){lastChange=t;return;}
   return stop(@"未恢复输入焦点，已取消");
@@ -290,8 +397,16 @@ void tick(void){
  dbgButton=b?1:0;
  if(!b)return;
  if(!attachmentClear(box,bid))return stop(@"附件状态不明确，请手动发送");
- if(!sameTarget())return stop(@"发送前检查：窗口、焦点或输入框已变化，已取消");
- if(![value(box) isEqual:last])return stop(@"发送前检查：文字又发生变化，已取消");
+ if(!sameTarget()){
+  // One missed accessibility answer must not cancel a send: retry for about 0.3 s first.
+  if(++sameFail<8)return;
+  return stop(@"发送前检查：窗口、焦点或输入框已变化，已取消");
+ }
+ if(![value(box) isEqual:last]){
+  // The input method can still be committing text, or the app re-renders the box. Do not give up:
+  // wait for the text to settle again (the overall limit after release still applies).
+  dbgRetext++;last=value(box);lastChange=t;return;
+ }
  if(mic()!=0)return stop(@"发送前检查：麦克风仍在收音，已取消");
  if(!matchesButton(b,bid))return stop(@"发送前检查：发送按钮状态变化，已取消");
  if(interrupted())return stop(@"发送前检查：检测到键盘鼠标操作，已取消");
@@ -302,8 +417,8 @@ void tick(void){
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 void configure(void){
  NSMutableDictionary *supported=browserApps().mutableCopy;
- [supported addEntriesFromDictionary:@{Gemini:@"Gemini",GPT:@"ChatGPT",Claude:@"Claude",Lark:@"飞书",WX:@"微信",@"com.meta.endo":@"Muse"}];builtins=supported;
- [prefs registerDefaults:@{@"allow.com.meta.endo":@YES,@"allow.com.google.Chrome":@YES,@"allow.com.google.GeminiMacOS":@YES,@"enabled":@YES,@"delay":@0.8,@"allow.com.openai.codex":@YES,@"allow.com.anthropic.claudefordesktop":@YES,@"allow.com.electron.lark":@YES,@"allow.com.tencent.xinWeChat":@NO}];
+ [supported addEntriesFromDictionary:@{Gemini:@"Gemini",GPT:@"ChatGPT",Claude:@"Claude",Lark:@"飞书",WX:@"微信",DS:@"DeepSeek",@"com.meta.endo":@"Muse"}];builtins=supported;
+ [prefs registerDefaults:@{@"allow.com.meta.endo":@YES,@"allow.com.google.Chrome":@YES,@"allow.com.google.GeminiMacOS":@YES,@"enabled":@YES,@"delay":@0.8,@"allow.com.openai.codex":@YES,@"allow.com.anthropic.claudefordesktop":@YES,@"allow.com.electron.lark":@YES,@"allow.com.deepseek.dsh":@YES,@"allow.com.tencent.xinWeChat":@NO}];
 }
 NSString *check(NSString *bundle){
  NSRunningApplication *p=[NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].firstObject;
@@ -344,7 +459,9 @@ NSString *check(NSString *bundle){
  [self line:@"启用自动发送" command:@selector(toggle:) data:@"enabled" checked:[prefs boolForKey:@"enabled"]];
  [self line:status command:NULL data:nil checked:NO];
  [menu addItem:NSMenuItem.separatorItem];
- [self line:@"按住左 Control 说话，松手发送" command:NULL data:nil checked:NO];
+ [self line:[NSString stringWithFormat:@"按住%@说话，松手发送",keyName()] command:NULL data:nil checked:NO];
+ [self line:recordingKey?@"请按下想用的键（Esc 取消）…":@"更改快捷键…（需与输入法听写键一致）" command:@selector(recordKey:) data:nil checked:NO];
+ if(hotCode()!=kVK_Control)[self line:@"恢复默认快捷键（左 Control）" command:@selector(resetKey:) data:nil checked:NO];
  NSMutableDictionary *apps=builtins.mutableCopy;
  [apps addEntriesFromDictionary:[prefs dictionaryForKey:@"added"]?:@{}];
  for(NSString *key in [apps keysSortedByValueUsingSelector:@selector(localizedStandardCompare:)]){
@@ -365,6 +482,14 @@ NSString *check(NSString *bundle){
  [self line:@"登录时启动" command:@selector(login:) data:nil checked:SMAppService.mainAppService.status==SMAppServiceStatusEnabled];
  [menu addItem:NSMenuItem.separatorItem];
  [menu addItemWithTitle:@"退出 Voice Send" action:@selector(terminate:) keyEquivalent:@""];
+}
+-(void)resetKey:(id)sender{
+ recordingKey=NO;[prefs removeObjectForKey:@"hotkeyCode"];[prefs removeObjectForKey:@"hotkeyName"];
+ heldControl=NO;stop(@"快捷键已恢复为左 Control");[self refreshSettings];
+}
+-(void)recordKey:(id)sender{
+ recordingKey=YES;stop(@"请按下想用的单个键（Esc 取消）");
+ item.button.title=@"⌨…";[self refreshSettings];
 }
 -(void)toggle:(NSMenuItem*)m{
  [prefs setBool:!m.state forKey:m.representedObject];stop(@"已更新设置");

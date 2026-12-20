@@ -1,6 +1,6 @@
 # Voice Send
 
-Hold **Left Control**, speak, release — your dictated text is sent automatically. No Enter key, no mouse click.
+Hold your hotkey (**Left Control** by default, any single key you choose), speak, release — your dictated text is sent automatically. No Enter key, no mouse click.
 
 Voice Send is a small macOS menu-bar tool that adds "release to send" on top of the
 **WeChat Input Method (WeType)** voice input. It does not do speech recognition itself:
@@ -17,7 +17,7 @@ the app's send button.
 | Hold **Left Control**, speak, release | Text is typed and **sent automatically** |
 | Use WeType's other voice hotkey (e.g. **Command**), speak | Text is typed, **nothing is sent** — you review and send it yourself |
 
-Voice Send only reacts to the Left Control hold, so the second mode is never affected.
+Voice Send only reacts to the one hotkey you chose, so the second mode is never affected.
 
 ## Supported apps
 
@@ -30,6 +30,7 @@ Status below is what was actually observed on a real Mac (macOS, WeType), not ju
 | Feishu / Lark (desktop) | Presses the send button | Works, 19 s dictation tested |
 | WeChat (desktop) | System-level Return key (see below) | Works, 27 s dictation tested, also with existing text. **Off by default** |
 | Gemini (desktop) | Presses the send button | Works (short dictation verified; long dictation not yet) |
+| DeepSeek Harness | Presses the send button | Works with and without existing text/images; see notes |
 | Muse | Presses the send button | Works (4 s dictation verified; long dictation not yet) |
 | Browsers | — | **Not supported yet** (code exists but is not enabled) |
 
@@ -61,6 +62,10 @@ Voice Send is deliberately conservative. It cancels and keeps your text when:
 - a file upload or load is visibly still in progress,
 - the send button cannot be found uniquely.
 
+## Choosing the hotkey
+
+Open the settings window, click the hotkey button and press **any single key** (a modifier such as Right Option or Fn, or an ordinary key such as F5). Combinations are not supported. "Reset" returns to Left Control. The key must be the same key you configured for dictation in your input method: the input method does the listening, Voice Send only watches the key.
+
 ## Text and attachments that are already there
 
 You can paste a link or message first, or attach a file/image, and then dictate: whatever is in the box
@@ -77,7 +82,17 @@ fine; the session ends when you release the key.
 - WeChat Input Method (WeType) with its voice-input hotkey set to Left Control
 - Xcode command line tools (`xcode-select --install`) to build
 
-## Build and install
+## Download (Apple silicon, macOS 14.2+)
+
+1. Download `VoiceSend-1.0.0-arm64.zip` from the [Releases page](https://github.com/Larryxu001/voice-send/releases), unzip it and move **Voice Send.app** to `Applications`.
+2. The app is **not notarized** (no paid Apple developer account), so macOS blocks the first launch. Right-click the app → **Open** → **Open**, or go to System Settings → Privacy & Security → **Open Anyway**.
+3. Grant the permissions it asks for in System Settings → Privacy & Security: **Accessibility**, **Input Monitoring**, and (WeChat only) **Screen Recording**. If a switch looks on but nothing works, remove the entry with "−", add the app again, and restart it.
+4. In your input method, set the dictation key to the same key as in Voice Send (default: Left Control).
+5. Open Voice Send from the menu bar and tick the apps you want. WeChat is off by default.
+
+Every new version is ad-hoc signed, so macOS asks for the permissions again after an update. Optional: verify the download with `shasum -a 256 -c VoiceSend-1.0.0-arm64.zip.sha256`.
+
+## Build from source
 
 ```bash
 git clone https://github.com/Larryxu001/voice-send.git
@@ -121,6 +136,7 @@ If "sometimes it sends, sometimes it doesn't", this log tells you at which step 
 
 - Only tested with WeType on one machine; other input methods are not supported.
 - Each app is matched by its real Accessibility structure, which can change when the app updates.
+- DeepSeek Harness is an Electron app; Voice Send switches on its accessibility tree (`AXManualAccessibility`) the first time it is frontmost, otherwise the input box can read as empty.
 - Gemini and Muse are less tested than the others (see table). Their attachment check only looks at the area around the text box, because their composers share a container with the whole conversation.
 - If your Mac syncs the folder you build in (iCloud Desktop & Documents), `codesign` can fail with "resource fork, Finder information, or similar detritus not allowed". Build outside synced folders.
 - Browsers are not supported yet.
